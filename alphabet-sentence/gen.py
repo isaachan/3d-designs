@@ -64,12 +64,11 @@ def uid(tag):
     return str(uuid.uuid5(NAMESPACE, tag))
 
 
-def count_letters(sentence):
-    counts = {}
+def extract_letters(text):
     sequence = []
     unknown = []
     seen = set()
-    for char in sentence:
+    for char in text:
         if char.isspace():
             continue
         letter = char.upper()
@@ -82,9 +81,57 @@ def count_letters(sentence):
                 seen.add(char)
                 unknown.append(char)
             continue
-        counts[letter] = counts.get(letter, 0) + 1
         sequence.append(letter)
+    return sequence, unknown
+
+
+def count_letters(sentence):
+    sequence, unknown = extract_letters(sentence)
+    counts = {}
+    for letter in sequence:
+        counts[letter] = counts.get(letter, 0) + 1
     return counts, sequence, unknown
+
+
+def split_plates(sentence, per_plate):
+    words = sentence.split()
+    if per_plate <= 0 or not words:
+        sequence, _ = extract_letters(sentence)
+        return [(" ".join(words), sequence)]
+
+    limit = per_plate + 5
+    chunks = []
+    current_words = []
+    current_letters = []
+    for word in words:
+        word_letters, _ = extract_letters(word)
+        if current_words and len(current_letters) + len(word_letters) > limit:
+            chunks.append((current_words, current_letters))
+            current_words, current_letters = [], []
+        current_words.append(word)
+        current_letters.extend(word_letters)
+    if current_words:
+        chunks.append((current_words, current_letters))
+
+    while len(chunks) > 1 and len(chunks[-1][1]) < per_plate * 0.6:
+        prev_words, prev_letters = chunks[-2]
+        last_words, last_letters = chunks[-1]
+        moved = False
+        while (
+            len(prev_words) > 1
+            and len(last_letters) < per_plate * 0.8
+            and len(prev_letters) - len(extract_letters(prev_words[-1])[0]) >= per_plate * 0.5
+        ):
+            word = prev_words.pop()
+            word_letters, _ = extract_letters(word)
+            last_words.insert(0, word)
+            last_letters[:0] = word_letters
+            prev_letters = prev_letters[: len(prev_letters) - len(word_letters)]
+            moved = True
+        if not moved:
+            break
+
+    return [(" ".join(words), letters) for words, letters in chunks]
 
 
 def read_object(zf, file_no):
@@ -202,7 +249,7 @@ def render_3dmodel(order, instances, title, description):
         file_no = APOSTROPHE_FILE if inst["letter"] == APOSTROPHE else LETTER_TO_FILE[inst["letter"]]
         items.append(
             f'  <item objectid="{2 * file_no}" p:UUID="{uid(f"item/{index}")}" '
-            f'transform="1 0 0 0 1 0 0 0 1 {fmt(inst["tx"])} {fmt(inst["ty"])} {fmt(inst["tz"])}" printable="1" />'
+            f'transform="1 0 0 0 1 0 0 0 1 {fmt(inst.get("gx", inst["tx"]))} {fmt(inst.get("gy", inst["ty"]))} {fmt(inst["tz"])}" printable="1" />'
         )
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="en-US" xmlns="{CORE_NS}" xmlns:p="{PROD_NS}" requiredextensions="p" xmlns:BambuStudio="{BAMBU_NS}">
@@ -265,7 +312,7 @@ def render_settings(order, instances, face_counts):
         )
 
     instance_ids = {}
-    plate_instances = []
+    plates = {}
     assemble_items = []
     for index, inst in enumerate(instances):
         letter = inst["letter"]
@@ -274,7 +321,7 @@ def render_settings(order, instances, face_counts):
         instance_id = instance_ids.get(wrapper, 0)
         instance_ids[wrapper] = instance_id + 1
         transform = f"1 0 0 0 1 0 0 0 1 {fmt(inst['tx'])} {fmt(inst['ty'])} {fmt(inst['tz'])}"
-        plate_instances.append(
+        plates.setdefault(inst.get("plate", 1), []).append(
             f"""    <model_instance>
       <metadata key="object_id" value="{wrapper}"/>
       <metadata key="instance_id" value="{instance_id}"/>
@@ -286,15 +333,21 @@ def render_settings(order, instances, face_counts):
             f'transform="{transform}" offset="0 0 0" />'
         )
 
+    plate_blocks = []
+    for plater_id in sorted(plates):
+        plate_blocks.append(
+            f"""  <plate>
+    <metadata key="plater_id" value="{plater_id}"/>
+    <metadata key="plater_name" value=""/>
+    <metadata key="locked" value="false"/>
+{chr(10).join(plates[plater_id])}
+  </plate>"""
+        )
+
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <config>
 {chr(10).join(blocks)}
-  <plate>
-    <metadata key="plater_id" value="1"/>
-    <metadata key="plater_name" value=""/>
-    <metadata key="locked" value="false"/>
-{chr(10).join(plate_instances)}
-  </plate>
+{chr(10).join(plate_blocks)}
   <assemble>
 {chr(10).join(assemble_items)}
   </assemble>
@@ -317,11 +370,19 @@ def main():
     )
     parser.add_argument("--spacing", type=float, default=20.0, help="字母格距，单位 mm，默认 20")
     parser.add_argument("--columns", type=int, help="每行个数，默认按总数取近似方形")
+    parser.add_argument(
+        "--per-plate",
+        type=int,
+        default=30,
+        help="每盘字母数，默认 30（按单词边界切分，输出一个含多盘的 3MF）；0 表示全部放一盘",
+    )
     args = parser.parse_args()
     if args.columns is not None and args.columns < 1:
         parser.error("--columns 必须 >= 1")
     if args.spacing <= 0:
         parser.error("--spacing 必须大于 0")
+    if args.per_plate < 0:
+        parser.error("--per-plate 必须 >= 0")
 
     base = Path(args.base).expanduser() if args.base else (BUNDLED_BASE if BUNDLED_BASE.is_file() else FALLBACK_BASE)
     if not base.is_file():
@@ -340,12 +401,6 @@ def main():
         sys.exit("句子里没有可打印的字母")
     if unknown:
         print(f"忽略的字符：{' '.join(repr(c) for c in unknown)}", file=sys.stderr)
-    if len(sequence) > 35:
-        print(
-            f"警告：本盘 {len(sequence)} 个字符，超过每盘约 30 个的建议；"
-            "请按句子顺序拆盘后分别生成。",
-            file=sys.stderr,
-        )
 
     project_settings = settings_path.read_bytes()
     try:
@@ -372,34 +427,59 @@ def main():
             face_counts[letter] = object_info[letter]["faces"]
 
     order = sorted(counts, key=lambda c: (c == APOSTROPHE, c))
-    cells, columns, rows = layout(sequence, args.spacing, args.columns, plate_w, plate_h)
-
-    instances = []
-    for letter, cell_x, cell_y in cells:
-        info = object_info[letter]
-        instances.append({
-            "letter": letter,
-            "tx": cell_x - info["cx"],
-            "ty": cell_y - info["cy"],
-            "tz": -info["minz"],
-        })
+    chunks = split_plates(args.sentence, args.per_plate)
+    grid_cols = max(1, math.ceil(math.sqrt(len(chunks))))
+    plate_pitch = max(plate_w, plate_h) + 44
+    plate_offsets = [
+        ((index % grid_cols) * plate_pitch, -(index // grid_cols) * plate_pitch)
+        for index in range(len(chunks))
+    ]
 
     half = LETTER_HEIGHT / 2
+    plates = []
+    instances = []
     problems = []
-    for letter, cell_x, cell_y in cells:
-        if (
-            cell_x - half < 0
-            or cell_x + half > plate_w
-            or cell_y - half < 0
-            or cell_y + half > plate_h
-        ):
-            problems.append(f"{letter} 超出打印板")
-            break
-    for letter, cell_x, cell_y in cells:
-        for x0, y0, x1, y1 in exclude_rects:
-            if cell_x + half > x0 and cell_x - half < x1 and cell_y + half > y0 and cell_y - half < y1:
-                problems.append(f"{letter} 与排除区（如擦嘴区）重叠")
+    for plater_id, (chunk_text, chunk_letters) in enumerate(chunks, start=1):
+        cells, columns, rows = layout(chunk_letters, args.spacing, args.columns, plate_w, plate_h)
+        offset_x, offset_y = plate_offsets[plater_id - 1]
+        for letter, cell_x, cell_y in cells:
+            info = object_info[letter]
+            tx = cell_x - info["cx"]
+            ty = cell_y - info["cy"]
+            instances.append({
+                "letter": letter,
+                "tx": tx,
+                "ty": ty,
+                "gx": tx + offset_x,
+                "gy": ty + offset_y,
+                "tz": -info["minz"],
+                "plate": plater_id,
+            })
+        for letter, cell_x, cell_y in cells:
+            if (
+                cell_x - half < 0
+                or cell_x + half > plate_w
+                or cell_y - half < 0
+                or cell_y + half > plate_h
+            ):
+                problems.append(f"盘{plater_id} {letter} 超出打印板")
                 break
+        for letter, cell_x, cell_y in cells:
+            for x0, y0, x1, y1 in exclude_rects:
+                if cell_x + half > x0 and cell_x - half < x1 and cell_y + half > y0 and cell_y - half < y1:
+                    problems.append(f"盘{plater_id} {letter} 与排除区（如擦嘴区）重叠")
+                    break
+        xs = [cell[1] for cell in cells]
+        ys = [cell[2] for cell in cells]
+        extent = max(max(xs) - min(xs), max(ys) - min(ys)) + LETTER_HEIGHT
+        plates.append({
+            "id": plater_id,
+            "text": chunk_text,
+            "letters": chunk_letters,
+            "columns": columns,
+            "rows": rows,
+            "extent": extent,
+        })
     if problems:
         print(
             f"警告：{'；'.join(sorted(set(problems)))}。"
@@ -414,7 +494,7 @@ def main():
         order,
         instances,
         f"句子字母 · {args.sentence}",
-        f"按句子统计生成的字母盘，共 {len(instances)} 件：{args.sentence}",
+        f"按句子统计生成的字母盘，共 {len(instances)} 件、{len(plates)} 盘：{args.sentence}",
     )
     rels = render_model_rels(order)
     settings = render_settings(order, instances, face_counts)
@@ -430,9 +510,6 @@ def main():
         out.writestr("Metadata/model_settings.config", settings)
         out.writestr("Metadata/project_settings.config", project_settings)
 
-    xs = [cell[1] for cell in cells]
-    ys = [cell[2] for cell in cells]
-    extent = max(max(xs) - min(xs), max(ys) - min(ys)) + LETTER_HEIGHT
     summary = "  ".join(
         f"{letter} ×{counts[letter]}" if letter != APOSTROPHE else f"' ×{counts[letter]}"
         for letter in order
@@ -441,10 +518,14 @@ def main():
     print(f"打印机：{printer_name}")
     print(f"用件：{summary}")
     print(f"顺序：{' '.join(sequence)}")
-    print(
-        f"布局：{columns} 列 × {rows} 行，格距 {args.spacing:g} mm，"
-        f"占用约 {extent:.0f} mm（板 {plate_w:g} × {plate_h:g} mm）"
-    )
+    print(f"分盘：{len(plates)} 盘（每盘约 {args.per_plate} 字，格距 {args.spacing:g} mm）")
+    for plate in plates:
+        print(
+            f"  盘{plate['id']}：{len(plate['letters'])} 件，"
+            f"{plate['columns']} 列 × {plate['rows']} 行，"
+            f"占用约 {plate['extent']:.0f} mm  |  {plate['text']}"
+        )
+    print(f"板面：{plate_w:g} × {plate_h:g} mm")
     print(f"输出：{output.resolve()}")
 
 
