@@ -340,6 +340,12 @@ def main():
         sys.exit("句子里没有可打印的字母")
     if unknown:
         print(f"忽略的字符：{' '.join(repr(c) for c in unknown)}", file=sys.stderr)
+    if len(sequence) > 35:
+        print(
+            f"警告：本盘 {len(sequence)} 个字符，超过每盘约 30 个的建议；"
+            "请按句子顺序拆盘后分别生成。",
+            file=sys.stderr,
+        )
 
     project_settings = settings_path.read_bytes()
     try:
