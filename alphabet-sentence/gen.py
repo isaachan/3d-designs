@@ -16,7 +16,7 @@ QUOTE_VARIANTS = ("\u2019", "\u2018", "\u0060", "\u00b4")
 
 LETTER_TO_FILE = {
     "A": 19, "B": 1, "C": 18, "D": 12, "E": 17, "F": 20, "G": 16,
-    "H": 21, "I": 15, "J": 22, "K": 11, "L": 23, "M": 13, "N": 14,
+    "H": 21, "I": 15, "J": 22, "K": 14, "L": 23, "M": 13, "N": 11,
     "O": 25, "P": 10, "Q": 26, "R": 9, "S": 2, "T": 8, "U": 3,
     "V": 7, "W": 4, "X": 6, "Y": 5, "Z": 24,
 }
@@ -24,7 +24,9 @@ APOSTROPHE_FILE = 27
 
 APOSTROPHE_WIDTH = 3.03
 APOSTROPHE_HEIGHT = 6.0
-LETTER_DEPTH = 5.0
+SOURCE_LETTER_DEPTH = 5.0
+LETTER_DEPTH = 2.5
+LETTER_Z_SCALE = LETTER_DEPTH / SOURCE_LETTER_DEPTH
 LETTER_HEIGHT = 15.0
 
 SKILL_DIR = Path(__file__).resolve().parent
@@ -156,7 +158,7 @@ def read_object(zf, file_no):
 def apostrophe_model():
     x0, x1 = -APOSTROPHE_WIDTH / 2, APOSTROPHE_WIDTH / 2
     y0, y1 = LETTER_HEIGHT / 2 - APOSTROPHE_HEIGHT, LETTER_HEIGHT / 2
-    z0, z1 = -LETTER_DEPTH / 2, LETTER_DEPTH / 2
+    z0, z1 = -SOURCE_LETTER_DEPTH / 2, SOURCE_LETTER_DEPTH / 2
     corners = [
         (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
         (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
@@ -233,23 +235,30 @@ def layout(sequence, spacing, columns, plate_w, plate_h):
     return cells, columns, rows
 
 
+def instance_label(index, total, letter):
+    width = max(3, len(str(total)))
+    symbol = "'" if letter == APOSTROPHE else letter
+    return f"{index + 1:0{width}d} {symbol}"
+
+
 def render_3dmodel(order, instances, title, description):
     objects = []
-    for letter in order:
+    for index, inst in enumerate(instances):
+        letter = inst["letter"]
         file_no = APOSTROPHE_FILE if letter == APOSTROPHE else LETTER_TO_FILE[letter]
+        wrapper = 1000 + index
         objects.append(
-            f"""  <object id="{2 * file_no}" p:UUID="{uid(f'wrapper/{letter}')}" type="model">
+            f"""  <object id="{wrapper}" p:UUID="{uid(f'wrapper/{index}')}" type="model">
    <components>
-    <component p:path="/3D/Objects/object_{file_no}.model" objectid="{2 * file_no - 1}" p:UUID="{uid(f'component/{letter}')}" transform="1 0 0 0 1 0 0 0 1 0 0 0" />
+    <component p:path="/3D/Objects/object_{file_no}.model" objectid="{2 * file_no - 1}" p:UUID="{uid(f'component/{index}')}" transform="1 0 0 0 1 0 0 0 1 0 0 0" />
    </components>
   </object>"""
         )
     items = []
     for index, inst in enumerate(instances):
-        file_no = APOSTROPHE_FILE if inst["letter"] == APOSTROPHE else LETTER_TO_FILE[inst["letter"]]
         items.append(
-            f'  <item objectid="{2 * file_no}" p:UUID="{uid(f"item/{index}")}" '
-            f'transform="1 0 0 0 1 0 0 0 1 {fmt(inst.get("gx", inst["tx"]))} {fmt(inst.get("gy", inst["ty"]))} {fmt(inst["tz"])}" printable="1" />'
+            f'  <item objectid="{1000 + index}" p:UUID="{uid(f"item/{index}")}" '
+            f'transform="1 0 0 0 1 0 0 0 {fmt(LETTER_Z_SCALE)} {fmt(inst.get("gx", inst["tx"]))} {fmt(inst.get("gy", inst["ty"]))} {fmt(inst["tz"])}" printable="1" />'
         )
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="en-US" xmlns="{CORE_NS}" xmlns:p="{PROD_NS}" requiredextensions="p" xmlns:BambuStudio="{BAMBU_NS}">
@@ -284,15 +293,12 @@ def render_model_rels(order):
 
 def render_settings(order, instances, face_counts):
     blocks = []
-    first_offset = {}
-    for inst in instances:
-        first_offset.setdefault(inst["letter"], inst)
-    for letter in order:
+    for index, inst in enumerate(instances):
+        letter = inst["letter"]
         file_no = APOSTROPHE_FILE if letter == APOSTROPHE else LETTER_TO_FILE[letter]
         inner = 2 * file_no - 1
-        wrapper = 2 * file_no
-        name = f"Letter {letter}" if letter != APOSTROPHE else "Apostrophe"
-        offset = first_offset[letter]
+        wrapper = 1000 + index
+        name = instance_label(index, len(instances), letter)
         blocks.append(
             f"""  <object id="{wrapper}">
     <metadata key="name" value="{escape(name)}"/>
@@ -303,33 +309,28 @@ def render_settings(order, instances, face_counts):
       <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>
       <metadata key="source_object_id" value="0"/>
       <metadata key="source_volume_id" value="0"/>
-      <metadata key="source_offset_x" value="{fmt(offset["tx"])}"/>
-      <metadata key="source_offset_y" value="{fmt(offset["ty"])}"/>
-      <metadata key="source_offset_z" value="{fmt(offset["tz"])}"/>
+      <metadata key="source_offset_x" value="{fmt(inst["tx"])}"/>
+      <metadata key="source_offset_y" value="{fmt(inst["ty"])}"/>
+      <metadata key="source_offset_z" value="{fmt(inst["tz"])}"/>
       <mesh_stat face_count="{face_counts[letter]}" edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>
     </part>
   </object>"""
         )
 
-    instance_ids = {}
     plates = {}
     assemble_items = []
     for index, inst in enumerate(instances):
-        letter = inst["letter"]
-        file_no = APOSTROPHE_FILE if letter == APOSTROPHE else LETTER_TO_FILE[letter]
-        wrapper = 2 * file_no
-        instance_id = instance_ids.get(wrapper, 0)
-        instance_ids[wrapper] = instance_id + 1
-        transform = f"1 0 0 0 1 0 0 0 1 {fmt(inst['tx'])} {fmt(inst['ty'])} {fmt(inst['tz'])}"
+        wrapper = 1000 + index
+        transform = f"1 0 0 0 1 0 0 0 {fmt(LETTER_Z_SCALE)} {fmt(inst['tx'])} {fmt(inst['ty'])} {fmt(inst['tz'])}"
         plates.setdefault(inst.get("plate", 1), []).append(
             f"""    <model_instance>
       <metadata key="object_id" value="{wrapper}"/>
-      <metadata key="instance_id" value="{instance_id}"/>
+      <metadata key="instance_id" value="0"/>
       <metadata key="identify_id" value="{1000 + index}"/>
     </model_instance>"""
         )
         assemble_items.append(
-            f'   <assemble_item object_id="{wrapper}" instance_id="{instance_id}" '
+            f'   <assemble_item object_id="{wrapper}" instance_id="0" '
             f'transform="{transform}" offset="0 0 0" />'
         )
 
@@ -419,7 +420,7 @@ def main():
             file_no = APOSTROPHE_FILE if letter == APOSTROPHE else LETTER_TO_FILE[letter]
             if letter == APOSTROPHE:
                 object_raw[letter] = apostrophe_model().encode("utf-8")
-                object_info[letter] = {"cx": 0.0, "cy": 0.0, "minz": -LETTER_DEPTH / 2, "faces": 12}
+                object_info[letter] = {"cx": 0.0, "cy": 0.0, "minz": -SOURCE_LETTER_DEPTH / 2, "faces": 12}
             else:
                 raw, info = read_object(zf, file_no)
                 object_raw[letter] = raw.encode("utf-8")
@@ -452,7 +453,7 @@ def main():
                 "ty": ty,
                 "gx": tx + offset_x,
                 "gy": ty + offset_y,
-                "tz": -info["minz"],
+                "tz": -info["minz"] * LETTER_Z_SCALE,
                 "plate": plater_id,
             })
         for letter, cell_x, cell_y in cells:
